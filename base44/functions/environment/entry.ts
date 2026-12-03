@@ -1,5 +1,6 @@
-import { createClientFromRequest } from "npm:@base44/sdk@0.8.54";
+import { createClientFromRequest } from "npm:@base44/sdk@0.8.64";
 import { secrets } from "base44:runtime";
+import { hasCredentialPattern, InvalidRequest, readPortalJson } from "../../shared/request.js";
 import { callIntegration } from "../../shared/integrations.js";
 import { catalogPlan, fields, schema, validatePlan } from "./catalog.js";
 
@@ -9,9 +10,7 @@ const reply = (data, status = 200) => Response.json(data, { status, headers: { "
 export default async function (req: Request): Promise<Response> {
   if (req.method !== "POST") return reply({ error: "Use POST." }, 405);
   try {
-    const raw = await req.text();
-    if (raw.length > 9000) return reply({ error: "Solicitação muito longa." }, 413);
-    const body = JSON.parse(raw || "{}");
+    const body = await readPortalJson(req, 9000);
     if (!body || !actions.includes(body.action)) return reply({ error: "Operação inválida." }, 400);
     const client = createClientFromRequest(req);
     const user = await client.auth.me().catch((error) => {
@@ -22,7 +21,7 @@ export default async function (req: Request): Promise<Response> {
     if (body.action === "adminList" && user.role !== "admin") return reply({ error: "Acesso restrito à administração." }, 403);
     const url = secrets.get("PROVISIONER_URL");
     const token = secrets.get("PROVISIONER_TOKEN");
-    if (!url || !token || new URL(url).protocol !== "https:") {
+    if (!url || !token || token.length < 32 || new URL(url).protocol !== "https:") {
       return reply({ error: "O administrador precisa configurar o provisionador." }, 503);
     }
     const broker = async (action, payload = {}) => {
@@ -37,6 +36,9 @@ export default async function (req: Request): Promise<Response> {
     if (body.action === "plan") {
       const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
       if (prompt.length < 12 || prompt.length > 1800) return reply({ error: "Descreva o ambiente em 12 a 1800 caracteres." }, 400);
+      if (hasCredentialPattern(prompt)) return reply({
+        error: "O pedido parece conter uma credencial. Remova a senha, chave ou token antes de interpretar.",
+      }, 422);
       const reservation = await broker("reservePlan");
       if (!reservation.ok) return reservation;
       if (secrets.get("PLANNER_MODE") !== "llm") return reply({ plan: catalogPlan(prompt), planner: "catalog" });
@@ -84,7 +86,7 @@ export default async function (req: Request): Promise<Response> {
     if (body.action === "cancel") return await broker("cancel", { id: body.id });
     return await broker(body.action);
   } catch (error) {
-    if (error instanceof SyntaxError) return reply({ error: "JSON inválido." }, 400);
+    if (error instanceof InvalidRequest) return reply({ error: error.message }, error.status);
     console.error("Falha no gateway", error?.status ?? error?.name);
     return reply({ error: "Portal temporariamente indisponível. Consulte a lista antes de reenviar." }, 503);
   }

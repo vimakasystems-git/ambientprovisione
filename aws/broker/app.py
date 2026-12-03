@@ -12,6 +12,11 @@ LOG = logging.getLogger(__name__)
 PROFILES = {"linux-python", "linux-node", "windows-dotnet", "windows-python"}
 MODEL = "qwen2.5:1.5b"
 TERMINAL = {"closed", "expired", "failed"}
+DAY = 86400
+HISTORY_LIMIT = 30
+REQUEST_REPLAY_SECONDS = 30 * DAY
+CLEANUP_ALERT_SECONDS = 600
+LOG.setLevel(logging.INFO)
 CHECKS = {
     "linux-python": "set -eu\ngit --version\npython3 -c 'print(42)'",
     "linux-node": "set -eu\ngit --version\nnode -e 'console.log(42)'\nnpm --version",
@@ -52,7 +57,7 @@ def valid_plan(plan):
 
 def owners():
     approved = {email.strip() for email in cfg("ALLOWED_OWNERS").lower().split(",") if email.strip()}
-    if not 1 <= len(approved) <= 20 or not all(re.fullmatch(r"[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}", email) and len(email) <= 128 for email in approved):
+    if len(approved) > 20 or not all(re.fullmatch(r"[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}", email) and len(email) <= 128 for email in approved):
         raise ValueError("Lista de identidades do piloto inválida")
     return approved
 
@@ -64,13 +69,16 @@ class Ledger:
     def get(self, owner):
         return self.table.get_item(Key={"owner": owner}, ConsistentRead=True).get("Item", {"owner": owner, "jobs": []})
 
-    def save(self, row, jobs):
+    def save(self, row, jobs, requests=None):
         rev = int(row.get("revision", 0))
         options = {"ConditionExpression": "attribute_not_exists(#revision)", "ExpressionAttributeNames": {"#revision": "revision"}}
         if rev:
             options.update(ConditionExpression="#revision = :previous", ExpressionAttributeValues={":previous": rev})
         try:
-            self.table.put_item(Item={**row, "jobs": jobs[:30], "revision": rev + 1}, **options)
+            item = {**row, "jobs": jobs[:HISTORY_LIMIT], "revision": rev + 1}
+            if requests is not None:
+                item["requests"] = requests
+            self.table.put_item(Item=item, **options)
             return True
         except Exception as exc:
             if not conditional(exc):
@@ -79,6 +87,30 @@ class Ledger:
 
     def replace(self, row, job):
         return self.save(row, [job if item["id"] == job["id"] else item for item in row["jobs"]])
+
+    def prune(self, row, timestamp, retention_days):
+        cutoff = timestamp - retention_days * DAY
+        jobs = [
+            job for job in row["jobs"]
+            if job["state"] not in TERMINAL or terminal_at(job) > cutoff
+        ]
+        requests = recent_requests(row, timestamp)
+        if not jobs and not requests:
+            try:
+                self.table.delete_item(
+                    Key={"owner": row["owner"]},
+                    ConditionExpression="#revision = :previous",
+                    ExpressionAttributeNames={"#revision": "revision"},
+                    ExpressionAttributeValues={":previous": row["revision"]},
+                )
+            except Exception as exc:
+                if not conditional(exc):
+                    raise
+            return True
+        if jobs != row["jobs"] or requests != row.get("requests", {}):
+            self.save(row, jobs, requests)
+            return True
+        return False
 
     def reserve(self, owner, timestamp):
         try:
@@ -104,12 +136,32 @@ class Ledger:
             options["ExclusiveStartKey"] = response["LastEvaluatedKey"]
 
 
-def public(job):
+def terminal_at(job):
+    return job.get("ended_at") or (job["events"][-1]["at"] if job["events"] else job["created"])
+
+
+def recent_requests(row, timestamp):
+    cutoff = timestamp - REQUEST_REPLAY_SECONDS
+    tracked = {job["id"]: job["created"] for job in row["jobs"]}
+    tracked.update(row.get("requests", {}))
+    return {key: created for key, created in tracked.items() if created > cutoff}
+
+
+def cleanup_delayed(job, timestamp):
+    if job["state"] != "closing":
+        return False
+    return timestamp - job.get("cleanup_since", timestamp) >= CLEANUP_ALERT_SECONDS
+
+
+def public(job, timestamp):
     result = {key: job[key] for key in ("id", "owner", "profile", "hours", "model", "state", "created", "expires", "region", "events")}
-    if job["state"] == "ready" and not job.get("requested_end"):
-        result["instance"] = job["instance"]
-    if job.get("requested_end") and job["state"] not in TERMINAL:
+    if job["state"] not in TERMINAL and (job.get("requested_end") or timestamp >= job["expires"]):
         result["state"] = "closing"
+    if result["state"] == "ready":
+        result["instance"] = job["instance"]
+    if job["state"] in TERMINAL:
+        result["ended_at"] = terminal_at(job)
+    result["cleanup_delayed"] = cleanup_delayed(job, timestamp)
     return result
 
 
@@ -117,21 +169,23 @@ def event(job, state, label, timestamp, **fields):
     return {**job, **fields, "state": state, "events": [*job["events"], {"at": timestamp, "label": label}]}
 
 
-def operate(ledger, owner, body, timestamp, region):
+def operate(ledger, owner, body, timestamp, region, intake_open=True):
     action = body.get("action")
     if action == "reservePlan":
+        if not intake_open:
+            return 503, {"error": "Novos pedidos estão pausados pela administração."}
         if ledger.reserve(owner, timestamp):
             return 200, {"ok": True}
         return 429, {"error": "Limite de seis interpretações por dia UTC. Use o formulário de catálogo."}
     if action == "list":
-        return 200, {"jobs": [public(job) for job in ledger.get(owner)["jobs"]]}
+        return 200, {"jobs": [public(job, timestamp) for job in ledger.get(owner)["jobs"]]}
     if action == "adminList":
         latest = [job for row in ledger.scan() for job in row["jobs"][:1]]
         latest.sort(key=lambda job: job["created"], reverse=True)
         summaries = []
         for job in latest:
-            item = public(job)
-            summaries.append({key: item[key] for key in ("owner", "profile", "state", "expires")})
+            item = public(job, timestamp)
+            summaries.append({key: item[key] for key in ("owner", "profile", "state", "expires", "cleanup_delayed")})
         return 200, {"environments": summaries[:50]}
     job_id = body.get("id")
     if action not in ("create", "cancel") or not valid_id(job_id):
@@ -147,26 +201,32 @@ def operate(ledger, owner, body, timestamp, region):
             if not existing:
                 return 404, {"error": "Solicitação inexistente."}
             if existing["state"] in TERMINAL or existing.get("requested_end"):
-                return 200, {"job": public(existing)}
+                return 200, {"job": public(existing, timestamp)}
             changed = event(existing, existing["state"], "Encerramento solicitado", timestamp, requested_end="closed")
             if ledger.replace(row, changed):
-                return 202, {"job": public(changed)}
+                return 202, {"job": public(changed, timestamp)}
         elif existing:
             if any(existing[key] != plan[key] for key in ("profile", "hours", "model")):
                 return 409, {"error": "Identificador já usado para outro plano."}
-            return 200, {"job": public(existing)}
+            return 200, {"job": public(existing, timestamp)}
         else:
+            requests = recent_requests(row, timestamp)
+            if job_id in requests:
+                return 409, {"error": "Este pedido já foi registrado. O detalhe saiu do histórico."}
+            if not intake_open:
+                return 503, {"error": "Novos pedidos estão pausados pela administração."}
             if any(job["state"] not in TERMINAL for job in jobs):
                 return 409, {"error": "Você já tem uma solicitação ativa ou em encerramento."}
-            if sum(int(job["created"]) // 86400 == timestamp // 86400 for job in jobs) >= 3:
+            if sum(int(job["created"]) // DAY == timestamp // DAY for job in jobs) >= 3:
                 return 429, {"error": "Limite de três ambientes por dia UTC."}
             job = event({
                 "id": job_id, "owner": owner, "created": timestamp, "region": region,
                 "expires": timestamp + plan["hours"] * 3600, "events": [],
                 **{key: plan[key] for key in ("profile", "hours", "model")},
             }, "queued", "Solicitação registrada", timestamp)
-            if ledger.save(row, [job, *jobs]):
-                return 202, {"job": public(job)}
+            requests[job_id] = timestamp
+            if ledger.save(row, [job, *jobs], requests):
+                return 202, {"job": public(job, timestamp)}
     return 409, {"error": "A solicitação mudou. Atualize o painel e tente novamente."}
 
 
@@ -237,23 +297,53 @@ def launch_settings(job):
             "sg": cfg("SECURITY_GROUP"), "profile": cfg("INSTANCE_PROFILE")}
 
 
-def reconcile(ledger, cloud, row, job, timestamp):
+def cleanup(ledger, cloud, row, job, timestamp):
+    end = job["requested_end"]
+    if job["state"] != "closing":
+        ledger.replace(row, event(job, "closing", "Remoção dos recursos iniciada", timestamp, cleanup_since=timestamp))
+        return
+    if cleanup_delayed(job, timestamp):
+        LOG.warning("VIMAKA_CLEANUP_DELAYED job_id=%s", job["id"])
+    stack = cloud.stack(job) if job.get("launch") else None
+    if (stack and stack["StackStatus"] == "DELETE_COMPLETE") or (
+        not stack and (not job.get("launch") or timestamp - job["cleanup_since"] >= 180)
+    ):
+        ledger.replace(row, event(job, end, "Remoção confirmada", timestamp, ended_at=timestamp))
+        return
+    if not stack or stack["StackStatus"] == "DELETE_IN_PROGRESS" or timestamp < job.get("cleanup_retry_at", 0):
+        return
+
+    attempts = int(job.get("cleanup_attempts", 0)) + 1
+    updated = {
+        **job, "cleanup_attempts": attempts,
+        "cleanup_retry_at": timestamp + min(1800, 60 * 2 ** min(attempts - 1, 5)),
+    }
+    rejected = False
+    try:
+        cloud.delete(stack["StackId"])
+    except Exception as exc:
+        rejected = True
+        LOG.warning("VIMAKA_CLEANUP_RETRY job_id=%s aws_code=%s", job["id"], aws_code(exc) or exc.__class__.__name__)
+    if (rejected or stack["StackStatus"] == "DELETE_FAILED") and not job.get("cleanup_issue"):
+        updated = event(updated, "closing", "A remoção precisa de nova tentativa", timestamp, cleanup_issue=True)
+    ledger.replace(row, updated)
+
+
+def reconcile(ledger, cloud, row, job, timestamp, owner_enabled=True):
     state = job["state"]
     end = job.get("requested_end")
-    if end or timestamp >= job["expires"] or (state != "ready" and timestamp - job["created"] >= 1200):
-        if not end:
-            end = "expired" if timestamp >= job["expires"] else "failed"
-            label = "Validade atingida" if end == "expired" else "Prazo de provisionamento excedido"
+    if not end:
+        if not owner_enabled:
+            end, label = "closed", "Identidade removida do piloto"
+        elif timestamp >= job["expires"]:
+            end, label = "expired", "Validade atingida"
+        elif state != "ready" and timestamp - job["created"] >= 1200:
+            end, label = "failed", "Prazo de provisionamento excedido"
+        if end:
             ledger.replace(row, event(job, state, label, timestamp, requested_end=end))
             return
-        if state != "closing":
-            ledger.replace(row, event(job, "closing", "Remoção dos recursos iniciada", timestamp, cleanup_since=timestamp))
-            return
-        stack = cloud.stack(job) if job.get("launch") else None
-        if stack and stack["StackStatus"] not in ("DELETE_COMPLETE", "DELETE_IN_PROGRESS"):
-            cloud.delete(stack["StackId"])
-        if (stack and stack["StackStatus"] == "DELETE_COMPLETE") or (not stack and (not job.get("launch") or timestamp - job["cleanup_since"] >= 180)):
-            ledger.replace(row, event(job, end, "Remoção confirmada", timestamp))
+    if end:
+        cleanup(ledger, cloud, row, job, timestamp)
         return
 
     if state == "queued":
@@ -287,17 +377,25 @@ def reconcile(ledger, cloud, row, job, timestamp):
             ledger.replace(row, event(job, state, "Smoke test falhou", timestamp, requested_end="failed"))
 
 
-def scheduled(ledger, cloud, context):
+def scheduled(ledger, cloud, context, approved, retention_days):
+    failures = 0
     for row in ledger.scan():
         if context.get_remaining_time_in_millis() < 15000:
             raise RuntimeError("Prazo de reconciliação esgotado")
+        timestamp = now()
+        if ledger.prune(row, timestamp, retention_days):
+            continue
         for job in row["jobs"]:
             if job["state"] in TERMINAL:
                 continue
             try:
-                reconcile(ledger, cloud, row, job, now())
-            except Exception:
-                LOG.exception("Falha de reconciliação no ambiente %s", job["id"])
+                reconcile(ledger, cloud, row, job, timestamp, row["owner"] in approved)
+            except Exception as exc:
+                failures += 1
+                LOG.error("VIMAKA_RECONCILE_FAILED job_id=%s aws_code=%s", job["id"], aws_code(exc) or exc.__class__.__name__)
+            break
+    if failures:
+        raise RuntimeError("Falha na reconciliação de um ou mais ambientes")
 
 
 def response(code, body):
@@ -313,6 +411,9 @@ def api_handler(event, context):
         token = boto3.client("secretsmanager", config=Config(connect_timeout=2, read_timeout=3)).get_secret_value(
             SecretId=cfg("SHARED_SECRET")
         )["SecretString"]
+        if len(token) < 32:
+            LOG.error("VIMAKA_BROKER_SECRET_INVALID")
+            return response(503, {"error": "Credencial do provisionador ainda não configurada."})
         if not hmac.compare_digest(supplied.encode(), ("Bearer " + token).encode()):
             return response(401, {"error": "Credencial do provisionador inválida."})
         raw = event.get("body") or ""
@@ -322,11 +423,14 @@ def api_handler(event, context):
         if not isinstance(body, dict) or not isinstance(body.get("owner"), str) or body["owner"] not in owners():
             return response(403, {"error": "Seu usuário não está habilitado neste piloto."})
         ledger = Ledger(boto3.resource("dynamodb").Table(cfg("TABLE")))
-        return response(*operate(ledger, body["owner"], body, now(), cfg("AWS_REGION")))
+        return response(*operate(
+            ledger, body["owner"], body, now(), cfg("AWS_REGION"),
+            intake_open=os.environ.get("INTAKE_MODE", "open") == "open",
+        ))
     except (json.JSONDecodeError, TypeError):
         return response(400, {"error": "Corpo inválido."})
-    except Exception:
-        LOG.exception("Falha no provisionador")
+    except Exception as exc:
+        LOG.error("VIMAKA_BROKER_FAILED aws_code=%s", aws_code(exc) or exc.__class__.__name__)
         return response(503, {"error": "Provisionador indisponível. Consulte a lista antes de reenviar."})
 
 
@@ -335,4 +439,5 @@ def worker_handler(event, context):
     from botocore.config import Config
     config = Config(connect_timeout=2, read_timeout=5, retries={"total_max_attempts": 1})
     ledger = Ledger(boto3.resource("dynamodb", config=config).Table(cfg("TABLE")))
-    return scheduled(ledger, Cloud(boto3.client("cloudformation", config=config), boto3.client("ssm", config=config)), context)
+    cloud = Cloud(boto3.client("cloudformation", config=config), boto3.client("ssm", config=config))
+    return scheduled(ledger, cloud, context, owners(), int(os.environ.get("HISTORY_DAYS", "30")))

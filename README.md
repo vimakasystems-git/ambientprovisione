@@ -2,7 +2,7 @@
 
 [Aplicativo Base44](https://ambientprovisione.base44.app) · [Repositório](https://github.com/vimakasystems-git/ambientprovisione)
 
-Versão 0.2.0 · Gateway MCP e API multicloud
+Versão 0.2.1 · Segurança e operação do piloto
 
 MVP de autoprovisionamento para desenvolvedores e arquitetos. O solicitante descreve uma POC, pode autorizar a execução diretamente no pedido ou revisar os campos sugeridos antes de confirmar. A esteira cria uma VM privada, valida as ferramentas, entrega acesso com a identidade corporativa do solicitante e remove o ambiente ao fim do prazo.
 
@@ -42,6 +42,7 @@ Validade de 2, 4, 8 ou 24 horas a partir do pedido. O acesso é por terminal pel
 | `integrations/` | Gateway REST e MCP, especificação OpenAPI, conectores, Terraform e métricas |
 | `docs/INTEGRACOES-MCP-API.md` | Configuração do gateway, provedores, MCP e CerebroBrasil |
 | `tests/` | Testes locais de catálogo, demonstração e orquestração |
+| `docs/AUDITORIA-E-OPERACAO.md` | Controles revisados, operação e evidências para o piloto |
 | `PROMPT-BASE44.md` | Prompt mestre para colar no Builder com requisitos de compliance |
 | `docs/compliance/CONTROLES-E-ACEITE.md` | Matriz de controles, evidências e critérios de liberação do piloto |
 

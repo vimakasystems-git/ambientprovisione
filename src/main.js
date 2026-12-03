@@ -14,7 +14,26 @@ const active = (job) => !terminal.includes(job.state);
 const date = (seconds) => new Date(seconds * 1000).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
 let gateway;
 let jobSignature;
-let requestId;
+let requestScope;
+let pendingInMemory;
+
+function idFor(plan) {
+  const key = "vimaka.pending." + requestScope;
+  const fingerprint = JSON.stringify(plan);
+  let pending = pendingInMemory;
+  try { pending = JSON.parse(sessionStorage.getItem(key)) ?? pending; } catch { /* Browser storage is optional. */ }
+  if (pending?.fingerprint === fingerprint && Date.now() - pending.at < 86400000) return pending.id;
+
+  const id = crypto.randomUUID();
+  pendingInMemory = { id, fingerprint, at: Date.now() };
+  try { sessionStorage.setItem(key, JSON.stringify(pendingInMemory)); } catch { /* Allow restricted browsers. */ }
+  return id;
+}
+
+function clearPending() {
+  pendingInMemory = undefined;
+  try { sessionStorage.removeItem("vimaka.pending." + requestScope); } catch { /* Allow restricted browsers. */ }
+}
 let busy = false;
 let refreshing = false;
 let jobs = [];
@@ -73,16 +92,32 @@ function button(label, action, classes = 'secondary') {
   target.addEventListener('click', action);
   return target;
 }
+function stillAvailable(job) {
+  return job.state === 'ready' && Date.now() < job.expires * 1000;
+}
+
+function deliver(job, filename, content, mime) {
+  if (!stillAvailable(job)) {
+    notice('job-status', 'A validade terminou. A entrega foi desabilitada.');
+    render();
+    return;
+  }
+  download(filename, content(), mime);
+}
+
 function render() {
-  const signature = JSON.stringify(jobs);
+  const signature = JSON.stringify(jobs) + jobs.filter(stillAvailable).map((job) => job.id).join();
   if (jobSignature === signature) return;
   jobSignature = signature;
   const cards = jobs.map((job) => {
     const card = element('article', '', 'job');
-    const badge = element('span', statuses[job.state] || job.state, 'pill');
-    badge.dataset.state = job.state;
+    const state = job.state === 'ready' && !stillAvailable(job) ? 'closing' : job.state;
+    const badge = element('span', statuses[state] || state, 'pill');
+    badge.dataset.state = state;
     card.append(badge, element('h3', profiles[job.profile].label),
-      element('p', 'Expira em ' + date(job.expires) + (job.model === 'none' ? '' : ' · ' + job.model)));
+      element('p', 'Validade ' + date(job.expires) + (job.model === 'none' ? '' : ' · ' + job.model)));
+    if (job.ended_at) card.append(element('p', 'Remoção registrada em ' + date(job.ended_at)));
+    if (job.cleanup_delayed) card.append(element('p', 'A remoção está atrasada. A esteira continuará tentando.', 'notice'));
     const history = element('details');
     history.append(element('summary', 'Histórico da esteira'));
     const timeline = element('ol');
@@ -90,11 +125,11 @@ function render() {
     history.append(timeline);
     card.append(history);
     const actions = element('div', '', 'job-actions');
-    if (job.state === 'ready') {
-      actions.append(button('Baixar entrega', () => download('entrega-' + job.id + '.md', handoff(job), 'text/markdown;charset=utf-8')));
-      actions.append(button('Baixar manifesto', () => download('manifesto-' + job.id + '.json', JSON.stringify(manifest(job), null, 2), 'application/json')));
+    if (stillAvailable(job)) {
+      actions.append(button('Baixar entrega', () => deliver(job, 'entrega-' + job.id + '.md', () => handoff(job), 'text/markdown;charset=utf-8')));
+      actions.append(button('Baixar manifesto', () => deliver(job, 'manifesto-' + job.id + '.json', () => JSON.stringify(manifest(job), null, 2), 'application/json')));
     }
-    if (active(job) && job.state !== 'closing') {
+    if (active(job) && state !== 'closing') {
       const cancel = button('Encerrar', () => {
         if (confirm('Encerrar este ambiente? Os dados locais da VM serão removidos.')) mutate({ action: 'cancel', id: job.id });
       }, 'secondary danger');
@@ -129,7 +164,7 @@ async function mutate(input) {
   try {
     await gateway(input);
     if (input.action === 'create') {
-      requestId = undefined;
+      clearPending();
       notice('job-status', 'Pedido registrado. O painel acompanha a esteira.');
     }
     await refresh();
@@ -147,7 +182,7 @@ addOptions('hours', fields.hours.enum, (hours) => hours + ' horas');
 addOptions('model', fields.model.enum, (model) => model === 'none' ? 'Sem modelo local' : model);
 byId('hours').value = '4';
 syncForm();
-byId('config-form').addEventListener('change', () => { requestId = undefined; syncForm(); });
+byId('config-form').addEventListener('change', syncForm);
 document.querySelectorAll('[data-example]').forEach((target) => target.addEventListener('click', () => {
   byId('prompt').value = target.dataset.example;
   byId('prompt').focus();
@@ -167,7 +202,6 @@ byId('prompt-form').addEventListener('submit', async (event) => {
     const { plan, planner } = await gateway({ action: 'plan', prompt: byId('prompt').value });
     notice('plan-status', plan.note, plan.decision !== 'supported');
     if (plan.decision === 'supported') {
-      requestId = undefined;
       byId('profile').value = plan.profile;
       byId('hours').value = String(plan.hours);
       byId('model').value = plan.model;
@@ -188,16 +222,14 @@ byId('prompt-form').addEventListener('submit', async (event) => {
     controls();
   }
   if (automaticPlan) {
-    requestId = crypto.randomUUID();
-    await mutate({ action: 'create', id: requestId, plan: automaticPlan });
+    await mutate({ action: 'create', id: idFor(automaticPlan), plan: automaticPlan });
   }
 });
 byId('config-form').addEventListener('submit', (event) => {
   event.preventDefault();
   const plan = { profile: byId('profile').value, hours: Number(byId('hours').value), model: byId('model').value };
   if (!validatePlan(plan)) return notice('plan-status', 'Revise as opções do catálogo.', true);
-  requestId ??= crypto.randomUUID();
-  mutate({ action: 'create', id: requestId, plan });
+  mutate({ action: 'create', id: idFor(plan), plan });
 });
 byId('refresh').addEventListener('click', () => { notice('job-status', ''); refresh(); });
 byId('admin-refresh').addEventListener('click', async () => {
@@ -222,7 +254,7 @@ byId('admin-refresh').addEventListener('click', async () => {
     const rows = table.createTBody();
     for (const job of environments) {
       const row = rows.insertRow();
-      for (const value of [job.owner, profiles[job.profile].label, statuses[job.state], date(job.expires)]) {
+      for (const value of [job.owner, profiles[job.profile].label, job.cleanup_delayed ? 'Remoção atrasada' : statuses[job.state], date(job.expires)]) {
         row.append(element('td', value));
       }
     }
@@ -287,6 +319,7 @@ async function init() {
   if (demo) {
     byId('mode').hidden = false;
     byId('mode').textContent = 'Demonstração local';
+    requestScope = "demo";
     gateway = demoGateway();
   } else if (!appId) {
     notice('startup', 'Configure o ID do aplicativo Base44 para ativar o portal.', true);
@@ -296,6 +329,7 @@ async function init() {
       client = createClient({ appId, appBaseUrl: import.meta.env.VITE_BASE44_APP_URL || location.origin });
       try {
         const user = await client.auth.me();
+        requestScope = user.id;
         byId('admin').hidden = user.role !== 'admin';
       } catch (error) {
         if ([401, 403].includes(error.status ?? error.response?.status)) {
@@ -323,7 +357,10 @@ async function init() {
   if (gateway) {
     await refresh();
     setInterval(() => {
-      if (!document.hidden && jobs.some(active)) refresh(true);
+      if (!document.hidden && jobs.some(active)) {
+        render();
+        refresh(true);
+      }
     }, demo ? 1000 : 30000);
   } else {
     byId('jobs').replaceChildren(element('p', 'Aguardando configuração.', 'muted'));

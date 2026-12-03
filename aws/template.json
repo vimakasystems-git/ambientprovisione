@@ -5,6 +5,9 @@
   "Parameters":{
     "SharedSecret":{"Type":"String","Description":"ARN de um segredo existente com o token em SecretString, texto puro"},
     "AllowedOwners":{"Type":"String","Description":"Lista CSV de e-mails aprovados e também mapeados no IAM Identity Center"},
+    "IntakeMode":{"Type":"String","Default":"open","AllowedValues":["open","paused"]},
+    "HistoryDays":{"Type":"Number","Default":30,"MinValue":7,"MaxValue":365},
+    "AlarmTopicArn":{"Type":"String","Default":"","Description":"Tópico SNS existente para avisos a operadores (opcional)"},
     "Vpc":{"Type":"AWS::EC2::VPC::Id"},
     "Subnet":{"Type":"AWS::EC2::Subnet::Id","Description":"Sub-rede privada com saída para SSM"},
     "LinuxAmi":{"Type":"AWS::EC2::Image::Id"},
@@ -12,6 +15,7 @@
     "LinuxType":{"Type":"String","Default":"t3.large","AllowedValues":["t3.medium","t3.large"]},
     "WindowsType":{"Type":"String","Default":"t3.large","AllowedValues":["t3.large","t3.xlarge"]}
   },
+  "Conditions":{"HasAlarmTopic":{"Fn::Not":[{"Fn::Equals":[{"Ref":"AlarmTopicArn"},""]}]}},
   "Globals":{"Function":{"Runtime":"python3.12","MemorySize":256,"Timeout":20}},
   "Resources":{
     "Ledger":{
@@ -20,6 +24,7 @@
       "UpdateReplacePolicy":"Retain",
       "Properties":{
         "BillingMode":"PAY_PER_REQUEST",
+        "PointInTimeRecoverySpecification":{"PointInTimeRecoveryEnabled":true,"RecoveryPeriodInDays":7},
         "KeySchema":[{"AttributeName":"owner","KeyType":"HASH"}],
         "AttributeDefinitions":[{"AttributeName":"owner","AttributeType":"S"}],
         "SSESpecification":{"SSEEnabled":true},
@@ -65,12 +70,67 @@
       "Type":"AWS::Serverless::HttpApi",
       "Properties":{"DefaultRouteSettings":{"ThrottlingBurstLimit":12,"ThrottlingRateLimit":6}}
     },
+    "ApiLogs":{
+      "Type":"AWS::Logs::LogGroup",
+      "Properties":{"LogGroupName":{"Fn::Sub":"/vimaka/${AWS::StackName}/api"},"RetentionInDays":30}
+    },
+    "WorkerLogs":{
+      "Type":"AWS::Logs::LogGroup",
+      "Properties":{"LogGroupName":{"Fn::Sub":"/vimaka/${AWS::StackName}/worker"},"RetentionInDays":30}
+    },
+    "CleanupDelayMetric":{
+      "Type":"AWS::Logs::MetricFilter",
+      "Properties":{
+        "LogGroupName":{"Ref":"WorkerLogs"},
+        "FilterPattern":"\"VIMAKA_CLEANUP_DELAYED\"",
+        "MetricTransformations":[{
+          "MetricNamespace":{"Fn::Sub":"Vimaka/${AWS::StackName}"},"MetricName":"CleanupDelayed","MetricValue":"1","Unit":"Count"
+        }]
+      }
+    },
+    "CleanupDelayAlarm":{
+      "Type":"AWS::CloudWatch::Alarm",
+      "Properties":{
+        "AlarmDescription":"Vimaka: remoção de VM pendente há dez minutos ou mais",
+        "Namespace":{"Fn::Sub":"Vimaka/${AWS::StackName}"},"MetricName":"CleanupDelayed","Statistic":"Sum",
+        "Period":60,"EvaluationPeriods":1,"Threshold":0,"ComparisonOperator":"GreaterThanThreshold",
+        "TreatMissingData":"notBreaching",
+        "AlarmActions":{"Fn::If":["HasAlarmTopic",[{"Ref":"AlarmTopicArn"}],{"Ref":"AWS::NoValue"}]}
+      }
+    },
+    "WorkerHeartbeatAlarm":{
+      "Type":"AWS::CloudWatch::Alarm",
+      "Properties":{
+        "AlarmDescription":"Vimaka: reconciliador sem invocações nos últimos minutos",
+        "Namespace":"AWS/Lambda","MetricName":"Invocations","Statistic":"Sum",
+        "Dimensions":[{"Name":"FunctionName","Value":{"Ref":"Worker"}}],
+        "Period":300,"EvaluationPeriods":1,"Threshold":1,"ComparisonOperator":"LessThanThreshold",
+        "TreatMissingData":"breaching",
+        "AlarmActions":{"Fn::If":["HasAlarmTopic",[{"Ref":"AlarmTopicArn"}],{"Ref":"AWS::NoValue"}]}
+      }
+    },
+    "WorkerErrorsAlarm":{
+      "Type":"AWS::CloudWatch::Alarm",
+      "Properties":{
+        "AlarmDescription":"Vimaka: falha na reconciliação de ambientes",
+        "Namespace":"AWS/Lambda","MetricName":"Errors","Statistic":"Sum",
+        "Dimensions":[{"Name":"FunctionName","Value":{"Ref":"Worker"}}],
+        "Period":60,"EvaluationPeriods":2,"DatapointsToAlarm":2,"Threshold":0,"ComparisonOperator":"GreaterThanThreshold",
+        "TreatMissingData":"notBreaching",
+        "AlarmActions":{"Fn::If":["HasAlarmTopic",[{"Ref":"AlarmTopicArn"}],{"Ref":"AWS::NoValue"}]}
+      }
+    },
     "Api":{
       "Type":"AWS::Serverless::Function",
       "Properties":{
         "CodeUri":"broker/","Handler":"app.api_handler",
-        "Environment":{"Variables":{"TABLE":{"Ref":"Ledger"},"SHARED_SECRET":{"Ref":"SharedSecret"},"ALLOWED_OWNERS":{"Ref":"AllowedOwners"}}},
-        "Policies":[{"DynamoDBCrudPolicy":{"TableName":{"Ref":"Ledger"}}},{"Statement":[{"Effect":"Allow","Action":"secretsmanager:GetSecretValue","Resource":{"Ref":"SharedSecret"}}]}],
+        "LoggingConfig":{"LogGroup":{"Ref":"ApiLogs"}},
+        "Environment":{"Variables":{"TABLE":{"Ref":"Ledger"},"SHARED_SECRET":{"Ref":"SharedSecret"},
+          "ALLOWED_OWNERS":{"Ref":"AllowedOwners"},"INTAKE_MODE":{"Ref":"IntakeMode"}}},
+        "Policies":[{"Statement":[
+          {"Effect":"Allow","Action":"secretsmanager:GetSecretValue","Resource":{"Ref":"SharedSecret"}},
+          {"Effect":"Allow","Action":["dynamodb:GetItem","dynamodb:PutItem","dynamodb:UpdateItem","dynamodb:Scan"],"Resource":{"Fn::GetAtt":["Ledger","Arn"]}}
+        ]}],
         "Events":{"Broker":{"Type":"HttpApi","Properties":{"ApiId":{"Ref":"BrokerApi"},"Path":"/jobs","Method":"POST"}}}
       }
     },
@@ -78,13 +138,16 @@
       "Type":"AWS::Serverless::Function",
       "Properties":{
         "CodeUri":"broker/","Handler":"app.worker_handler","Timeout":120,"ReservedConcurrentExecutions":1,
+        "LoggingConfig":{"LogGroup":{"Ref":"WorkerLogs"}},
         "Environment":{"Variables":{
+          "ALLOWED_OWNERS":{"Ref":"AllowedOwners"},"HISTORY_DAYS":{"Ref":"HistoryDays"},
           "TABLE":{"Ref":"Ledger"},"STACK_ROLE":{"Fn::GetAtt":["StackRole","Arn"]},
           "LINUX_AMI":{"Ref":"LinuxAmi"},"WINDOWS_AMI":{"Ref":"WindowsAmi"},
           "LINUX_TYPE":{"Ref":"LinuxType"},"WINDOWS_TYPE":{"Ref":"WindowsType"},
           "SUBNET":{"Ref":"Subnet"},"SECURITY_GROUP":{"Ref":"LabSecurityGroup"},"INSTANCE_PROFILE":{"Ref":"LabProfile"}
         }},
-        "Policies":[{"DynamoDBCrudPolicy":{"TableName":{"Ref":"Ledger"}}},{"Statement":[
+        "Policies":[{"Statement":[
+          {"Effect":"Allow","Action":["dynamodb:Scan","dynamodb:PutItem","dynamodb:DeleteItem"],"Resource":{"Fn::GetAtt":["Ledger","Arn"]}},
           {"Effect":"Allow","Action":["cloudformation:CreateStack","cloudformation:DescribeStacks","cloudformation:DeleteStack"],"Resource":{"Fn::Sub":"arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/vimaka-dev-*/*"}},
           {"Effect":"Allow","Action":"iam:PassRole","Resource":{"Fn::GetAtt":["StackRole","Arn"]},"Condition":{"StringEquals":{"iam:PassedToService":"cloudformation.amazonaws.com"}}},
           {"Effect":"Allow","Action":["ssm:DescribeInstanceInformation","ssm:GetCommandInvocation"],"Resource":"*"},
@@ -98,6 +161,9 @@
   "Outputs":{
     "BrokerUrl":{"Value":{"Fn::Sub":"https://${BrokerApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/jobs"}},
     "WorkerName":{"Value":{"Ref":"Worker"}},
-    "LabProfileName":{"Value":{"Ref":"LabProfile"}}
+    "LabProfileName":{"Value":{"Ref":"LabProfile"}},
+    "CleanupAlarmName":{"Value":{"Ref":"CleanupDelayAlarm"}},
+    "WorkerErrorsAlarmName":{"Value":{"Ref":"WorkerErrorsAlarm"}},
+    "WorkerHeartbeatAlarmName":{"Value":{"Ref":"WorkerHeartbeatAlarm"}}
   }
 }

@@ -13,16 +13,18 @@ javascript:
     - npm ci
     - npm run build
     - npm test
+    - npm audit --omit=dev --audit-level=high
     - npm --prefix integrations ci
     - npm --prefix integrations test
+    - npm --prefix integrations audit --omit=dev --audit-level=high
 
 broker:
   stage: validate
   image: python:3.12-slim
   script:
     - python -m unittest discover -s tests -p 'test_*.py'
-    - python -m json.tool aws/template.json > /dev/null
-    - python -m json.tool aws/broker/vm.json > /dev/null
+    - python -m pip install cfn-lint==1.47.0
+    - cfn-lint --template aws/template.json aws/broker/vm.json
 
 terraform:
   stage: validate

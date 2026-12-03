@@ -21,7 +21,7 @@ flowchart TD
 
 A função Base44 deriva o proprietário da sessão e envia um pedido HTTPS autenticado ao provisionador. O catálogo é aplicado no gateway e novamente na AWS. A saída do modelo é dado de entrada para o formulário. A configuração executável vem dos perfis autorizados, com imagens e rede cadastradas pelo operador.
 
-O DynamoDB registra o pedido e a revisão em uma escrita condicional. A esteira usa um nome estável da stack por solicitação e reconcilia estados a cada minuto. O histórico retém as últimas 30 solicitações por proprietário. Um encerramento em andamento ocupa a vaga daquele solicitante até a confirmação da remoção. A operação está dimensionada para até 20 usuários cadastrados, uma VM em ciclo ativo e até três criações por usuário por dia UTC. A janela de provisionamento é de até 20 minutos antes de iniciar a limpeza. O tempo efetivo de remoção depende da AWS e do reconciliador.
+O DynamoDB registra o pedido e a revisão em uma escrita condicional. A esteira usa um nome estável da stack por solicitação e reconcilia estados a cada minuto. O histórico tem até 30 solicitações por proprietário e descarta registros encerrados após o prazo configurado em `HistoryDays` (30 dias por padrão). O broker conserva UUID e horário de criação por até 30 dias para bloquear o reprocessamento de pedidos já retirados do histórico. Um encerramento em andamento ocupa a vaga daquele solicitante até a confirmação da remoção. A operação está dimensionada para até 20 usuários cadastrados, uma VM em ciclo ativo e até três criações por usuário por dia UTC. A janela de provisionamento é de até 20 minutos antes de iniciar a limpeza. O tempo efetivo de remoção depende da AWS e do reconciliador.
 
 ## IA, agentes e integrações
 

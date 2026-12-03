@@ -1,5 +1,5 @@
 // Função opcional para instalar no app Base44 do CerebroBrasil.
-import { createClientFromRequest } from "npm:@base44/sdk@0.8.54";
+import { createClientFromRequest } from "npm:@base44/sdk@0.8.64";
 import { secrets } from "base44:runtime";
 
 const reply = (data, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });

@@ -26,7 +26,8 @@
       <h2 id="new-title">Nova solicitação</h2>
       <form id="prompt-form">
         <label for="prompt">Descreva o ambiente</label>
-        <textarea id="prompt" name="prompt" required minlength="12" maxlength="1800" rows="4" placeholder="Ex.: Ubuntu com Python e um modelo local por 4 horas."></textarea>
+        <textarea id="prompt" name="prompt" aria-describedby="prompt-data" required minlength="12" maxlength="1800" rows="4" placeholder="Ex.: Ubuntu com Python e um modelo local por 4 horas."></textarea>
+        <p class="muted" id="prompt-data">Use dados de teste. O pedido pode ser enviado ao provedor de IA configurado.</p>
         <div class="examples"><button type="button" class="secondary" data-example="Ubuntu com Python e Ollama por 4 horas.">Exemplo Linux</button><button type="button" class="secondary" data-example="Windows com .NET e Git por 8 horas.">Exemplo Windows</button></div>
         <label class="auto-field"><input id="auto-provision" type="checkbox"> Provisionar automaticamente se o plano for válido</label>
         <button class="accent" id="plan-button">Interpretar pedido</button>
