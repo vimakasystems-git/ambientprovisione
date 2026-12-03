@@ -1,0 +1,26 @@
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: vimaka_integration_gateway
+          scheme: https
+          scrape_interval: 30s
+          metrics_path: /metrics
+          authorization:
+            type: Bearer
+            credentials: ${env:INTEGRATIONS_METRICS_TOKEN}
+          static_configs:
+            - targets: ["${env:INTEGRATIONS_METRICS_HOST}"]
+processors:
+  batch: {}
+exporters:
+  otlphttp:
+    endpoint: ${env:OTEL_EXPORTER_OTLP_ENDPOINT}
+    headers:
+      Authorization: ${env:OTLP_AUTHORIZATION_HEADER}
+service:
+  pipelines:
+    metrics:
+      receivers: [prometheus]
+      processors: [batch]
+      exporters: [otlphttp]

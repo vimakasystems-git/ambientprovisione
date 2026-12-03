@@ -1,0 +1,6 @@
+{
+  "name":"vimaka-dev-environments",
+  "visibility":"private",
+  "functionsDir":"./functions",
+  "site":{"outputDirectory":"./dist","buildCommand":"npm run build"}
+}

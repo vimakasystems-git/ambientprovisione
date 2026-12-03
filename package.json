@@ -1,0 +1,1 @@
+{"name":"vimaka-dev-environments","version":"0.2.0","private":true,"type":"module","scripts":{"dev":"vite","build":"vite build","test":"node --test tests/*.test.mjs"},"dependencies":{"@base44/sdk":"0.8.54"},"devDependencies":{"vite":"^7.0.0","base44":"0.3.9"}}

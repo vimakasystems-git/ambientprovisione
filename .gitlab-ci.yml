@@ -1,0 +1,39 @@
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+
+stages: [validate]
+
+javascript:
+  stage: validate
+  image: node:22-bookworm-slim
+  script:
+    - npm ci
+    - npm run build
+    - npm test
+    - npm --prefix integrations ci
+    - npm --prefix integrations test
+
+broker:
+  stage: validate
+  image: python:3.12-slim
+  script:
+    - python -m unittest discover -s tests -p 'test_*.py'
+    - python -m json.tool aws/template.json > /dev/null
+    - python -m json.tool aws/broker/vm.json > /dev/null
+
+terraform:
+  stage: validate
+  image:
+    name: hashicorp/terraform:1.12.2
+    entrypoint: [""]
+  parallel:
+    matrix:
+      - CLOUD: [azure, gcp]
+  script:
+    - cd "integrations/infra/$CLOUD"
+    - terraform fmt -check -recursive
+    - terraform init -backend=false -input=false -lockfile=readonly
+    - terraform validate

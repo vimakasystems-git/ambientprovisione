@@ -1,0 +1,6 @@
+.env*
+node_modules
+test*
+infra
+cerebrobrasil-base44
+observability

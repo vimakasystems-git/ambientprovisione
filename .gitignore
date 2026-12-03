@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+.aws-sam/
+base44/.app.jsonc
+node_modules/
+dist/
+__pycache__/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!example.tfvars

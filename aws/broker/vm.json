@@ -1,0 +1,22 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "VM privada de POC com acesso Session Manager",
+  "Parameters": {
+    "Ami": {"Type":"AWS::EC2::Image::Id"}, "InstanceType": {"Type":"String"},
+    "Subnet": {"Type":"AWS::EC2::Subnet::Id"}, "SecurityGroup": {"Type":"AWS::EC2::SecurityGroup::Id"},
+    "InstanceProfile": {"Type":"String"}, "Owner": {"Type":"String"}, "JobId": {"Type":"String"}
+  },
+  "Resources": {
+    "Environment": {
+      "Type":"AWS::EC2::Instance",
+      "Properties": {
+        "ImageId":{"Ref":"Ami"}, "InstanceType":{"Ref":"InstanceType"}, "IamInstanceProfile":{"Ref":"InstanceProfile"},
+        "NetworkInterfaces":[{"DeviceIndex":"0","AssociatePublicIpAddress":false,"DeleteOnTermination":true,"SubnetId":{"Ref":"Subnet"},"GroupSet":[{"Ref":"SecurityGroup"}]}],
+        "MetadataOptions":{"HttpEndpoint":"enabled","HttpTokens":"required","HttpPutResponseHopLimit":1},
+        "PropagateTagsToVolumeOnCreation":true,
+        "Tags":[{"Key":"VimakaManaged","Value":"true"},{"Key":"VimakaOwner","Value":{"Ref":"Owner"}},{"Key":"VimakaJob","Value":{"Ref":"JobId"}}]
+      }
+    }
+  },
+  "Outputs": {"Instance": {"Value":{"Ref":"Environment"}}}
+}

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Vimaka · Ambientes de desenvolvimento</title>
+  <link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Pular para o conteúdo</a>
+<header class="top">
+  <a href="./" class="brand"><span class="mark" aria-hidden="true">V</span><span>Vimaka Sistemas<small>Ambientes de desenvolvimento</small></span></a>
+  <div class="top-controls"><span id="mode" class="pill" hidden></span><button id="login" type="button" class="secondary" hidden>Entrar</button></div>
+</header>
+<main id="main">
+  <section class="hero">
+    <div class="hero-inner">
+      <h1>Um ambiente para sua próxima POC.</h1>
+      <p>Descreva o que você precisa e acompanhe a entrega da VM.</p>
+    </div>
+  </section>
+  <p id="startup" role="status" class="notice" hidden></p>
+  <div class="columns">
+    <section class="panel" aria-labelledby="new-title">
+      <h2 id="new-title">Nova solicitação</h2>
+      <form id="prompt-form">
+        <label for="prompt">Descreva o ambiente</label>
+        <textarea id="prompt" name="prompt" required minlength="12" maxlength="1800" rows="4" placeholder="Ex.: Ubuntu com Python e um modelo local por 4 horas."></textarea>
+        <div class="examples"><button type="button" class="secondary" data-example="Ubuntu com Python e Ollama por 4 horas.">Exemplo Linux</button><button type="button" class="secondary" data-example="Windows com .NET e Git por 8 horas.">Exemplo Windows</button></div>
+        <label class="auto-field"><input id="auto-provision" type="checkbox"> Provisionar automaticamente se o plano for válido</label>
+        <button class="accent" id="plan-button">Interpretar pedido</button>
+      </form>
+      <p id="plan-status" class="notice" role="status" hidden></p>
+      <details id="catalog">
+        <summary>Configurar pelo catálogo</summary>
+        <form id="config-form">
+          <label for="profile">Perfil</label><select id="profile" name="profile"></select>
+          <div class="fields">
+            <div><label for="hours">Duração</label><select id="hours" name="hours"></select></div>
+            <div id="model-field"><label for="model">Modelo local</label><select id="model" name="model"></select></div>
+          </div>
+          <p id="tools"></p>
+          <button id="create-button" class="accent">Confirmar e provisionar</button>
+        </form>
+      </details>
+    </section>
+    <section class="panel" aria-labelledby="jobs-title">
+      <div class="heading"><h2 id="jobs-title">Meus ambientes</h2><button id="refresh" type="button" class="secondary">Atualizar</button></div>
+      <p id="job-status" class="notice" role="status" hidden></p>
+      <div id="jobs" aria-live="polite"><p class="muted">Carregando ambientes…</p></div>
+    </section>
+  </div>
+  <section id="admin" class="panel admin" hidden aria-labelledby="admin-title">
+    <div class="heading"><h2 id="admin-title">Administração</h2><button id="admin-refresh" class="secondary" type="button">Consultar ambientes</button></div>
+    <div id="admin-list" role="status"></div>
+    <details id="integrations" class="integration-box">
+      <summary>Integrações externas</summary>
+      <div class="job-actions"><button id="integration-load" class="secondary" type="button">Carregar catálogo</button></div>
+      <form id="integration-form" hidden>
+        <label for="integration-select">Serviço configurado para consulta</label>
+        <select id="integration-select" required></select>
+        <div class="job-actions"><button type="submit" class="secondary">Consultar serviço</button></div>
+      </form>
+      <div id="integration-output" role="status"></div>
+    </details>
+  </section>
+</main>
+<footer>Vimaka Sistemas · Provisionamento de laboratórios de teste e prova de conceito</footer>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

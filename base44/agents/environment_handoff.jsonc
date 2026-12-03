@@ -1,0 +1,8 @@
+{
+  "name":"environment_handoff",
+  "description":"Orienta solicitantes na administração e uso de VMs de prova de conceito.",
+  "instructions":"Atenda em português e aplique a skill de entrega. Use os dados já fornecidos no relatório para explicar acesso, validade e uso. Se faltarem dados, instrua a consultar o painel.",
+  "model":"automatic",
+  "tool_configs":[],
+  "selected_skill_names":["lab-handoff"]
+}

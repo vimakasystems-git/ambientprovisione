@@ -1,0 +1,38 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Vimaka Integrations Gateway",
+    "version": "0.2.0",
+    "description": "Integrações com escopo e credenciais configurados no servidor."
+  },
+  "security": [{"gatewayToken":[]}],
+  "paths": {
+    "/healthz": {
+      "get": {"operationId":"health","security":[],"responses":{"200":{"description":"Processo disponível"}}}
+    },
+    "/v1/connectors": {
+      "get": {"operationId":"catalog","responses":{"200":{"description":"Catálogo e estado de configuração","content":{"application/json":{"schema":{"type":"object","required":["providers","inferenceEnabled"],"properties":{"inferenceEnabled":{"type":"boolean"},"providers":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"category":{"type":"string"},"capability":{"enum":["inspect","generate"]},"configured":{"type":"boolean"}}}}}}}}},"default":{"$ref":"#/components/responses/Failure"}}}
+    },
+    "/v1/inspect": {
+      "post": {
+        "operationId":"inspect",
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["provider"],"additionalProperties":false,"properties":{"provider":{"type":"string","minLength":1,"maxLength":60}}}}}},
+        "responses":{"200":{"description":"Metadados de até 20 objetos","content":{"application/json":{"schema":{"type":"object","required":["provider","items","hasMore"],"properties":{"provider":{"type":"string"},"items":{"type":"array","maxItems":20,"items":{"type":"object"}},"hasMore":{"type":"boolean"}}}}}},"default":{"$ref":"#/components/responses/Failure"}}
+      }
+    },
+    "/v1/ai/generate": {
+      "post": {
+        "operationId":"generate",
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","required":["provider","prompt"],"additionalProperties":false,"properties":{"provider":{"type":"string","minLength":1,"maxLength":60},"prompt":{"type":"string","minLength":1,"maxLength":12000},"maxTokens":{"type":"integer","minimum":16,"maximum":1200,"default":512}}}}}},
+        "responses":{"200":{"description":"Texto devolvido pelo modelo configurado","content":{"application/json":{"schema":{"type":"object","required":["provider","text"],"properties":{"provider":{"type":"string"},"text":{"type":"string"}}}}}},"default":{"$ref":"#/components/responses/Failure"}}
+      }
+    },
+    "/metrics": {
+      "get": {"operationId":"metrics","security":[{"metricsToken":[]}],"responses":{"200":{"description":"Métricas em formato de exposição Prometheus","content":{"text/plain":{"schema":{"type":"string"}}}},"default":{"$ref":"#/components/responses/Failure"}}}
+    }
+  },
+  "components":{
+    "securitySchemes":{"gatewayToken":{"type":"http","scheme":"bearer"},"metricsToken":{"type":"http","scheme":"bearer"}},
+    "responses":{"Failure":{"description":"Erro de autenticação, validação ou serviço externo","content":{"application/json":{"schema":{"type":"object","required":["error"],"properties":{"error":{"type":"string"}}}}}}}
+  }
+}
