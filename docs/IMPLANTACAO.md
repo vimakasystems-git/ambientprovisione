@@ -45,6 +45,8 @@ O CLI injeta o ID Base44 no build de produção. A variável opcional `VITE_BASE
 
 ## 3. Aceitar os dois sistemas operacionais
 
+Para a execução com duas identidades, use o [roteiro de homologação AWS e coleta de evidências](HOMOLOGACAO-AWS.md).
+
 | Caso | Critério de aprovação |
 |---|---|
 | Linux com IA | Solicitar “Ubuntu com Python e Ollama por 2 horas”. O plano seleciona Python e Qwen2.5 1.5B. O Session Manager conecta, `python3 --version` responde e o modelo devolve texto. |
